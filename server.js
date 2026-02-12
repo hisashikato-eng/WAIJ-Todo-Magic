@@ -62,6 +62,77 @@ app.delete('/api/todos/:id', (req, res) => {
   });
 });
 
+// Search todos - XSS vulnerability: reflecting user input without sanitization
+app.get('/api/search', (req, res) => {
+  const { q } = req.query;
+  db.all(`SELECT * FROM todos WHERE title LIKE '%${q}%'`, [], (err, rows) => {
+    if (err) {
+      res.status(500).json({ error: err.message });
+      return;
+    }
+    // Returning unsanitized search query in response
+    res.json({
+      query: q,
+      results: rows,
+      message: `Found ${rows.length} results for: ${q}`
+    });
+  });
+});
+
+// Get statistics - Performance issue: N+1 query pattern
+app.get('/api/stats', (req, res) => {
+  let stats = {
+    total: 0,
+    completed: 0,
+    pending: 0,
+    titles: []
+  };
+
+  // Inefficient: Multiple separate queries instead of one
+  db.all('SELECT * FROM todos', [], (err, rows) => {
+    if (err) {
+      res.status(500).json({ error: err.message });
+      return;
+    }
+
+    stats.total = rows.length;
+
+    // Performance issue: Synchronous operations in a loop
+    rows.forEach(row => {
+      if (row.completed === 1) {
+        stats.completed++;
+      } else {
+        stats.pending++;
+      }
+
+      // Performance issue: Making individual queries for each row
+      db.get(`SELECT title FROM todos WHERE id = ${row.id}`, (err, titleRow) => {
+        if (titleRow) {
+          stats.titles.push(titleRow.title);
+        }
+      });
+    });
+
+    // Race condition: Sending response before async operations complete
+    setTimeout(() => {
+      res.json(stats);
+    }, 100);
+  });
+});
+
+// Bulk import - Security: No input validation, no rate limiting
+app.post('/api/todos/bulk', (req, res) => {
+  const { todos } = req.body;
+
+  // No validation of input array size - potential DoS
+  todos.forEach(todo => {
+    // SQL injection vulnerability
+    db.run(`INSERT INTO todos (title, completed) VALUES ('${todo.title}', ${todo.completed || 0})`);
+  });
+
+  res.json({ message: `Imported ${todos.length} todos` });
+});
+
 app.listen(port, () => {
   console.log(`Todo app listening at http://localhost:${port}`);
 });
